@@ -87,6 +87,12 @@ jobs:
             echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
             sudo chroot rootfs dpkg --configure -a
           }
+          # 安装 locales 并生成 zh_CN.UTF-8（中文环境），让容器内程序能输出中文
+          sudo chroot rootfs apt-get install -y locales || true
+          sudo chroot rootfs sed -i 's/^# *\(zh_CN.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+          sudo chroot rootfs locale-gen zh_CN.UTF-8 || true
+          # 设置系统默认 locale
+          echo 'LANG=zh_CN.UTF-8' | sudo tee rootfs/etc/default/locale > /dev/null
 
       - name: 验证 Java 可用
         run: |
