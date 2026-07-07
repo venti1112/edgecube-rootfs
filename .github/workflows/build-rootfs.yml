@@ -71,8 +71,20 @@ jobs:
           JAVA=${{ steps.meta.outputs.java }}
           # chroot 内 apt 需要联网解析域名
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          # bind mount /proc 与 /sys：OpenJDK 的 postinst 脚本会调用 java 生成
+          # cacerts，而 java 在 chroot 里需要 /proc 才能启动（否则报
+          # "the java command requires a mounted proc fs (/proc)"）。
+          # /sys 供 systemd-tmpfiles 等触发器使用，避免告警。
+          sudo mkdir -p rootfs/proc rootfs/sys
+          sudo mount --bind /proc rootfs/proc
+          sudo mount --bind /sys rootfs/sys
+          trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
           sudo chroot rootfs apt-get update
-          sudo chroot rootfs apt-get install -y "openjdk-${JAVA}-jre-headless"
+          # postinst 可能仍偶发失败（如 /sys 只读），重试一次以收敛
+          sudo chroot rootfs apt-get install -y "openjdk-${JAVA}-jre-headless" || {
+            echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
+            sudo chroot rootfs dpkg --configure -a
+          }
 
       - name: 验证 Java 可用
         run: |
