@@ -58,28 +58,34 @@ jobs:
             8)
               SUITE=jessie
               MIRROR=http://archive.debian.org/debian
-              # jessie 已 EOL，archive 仓库不再刷新 Release 文件时间戳
+              # jessie 已 EOL：archive 仓库不再刷新 Release 时间戳，且签名密钥
+              # 已从当前 debian-archive-keyring 移除，必须跳过 GPG 校验。
               EXTRA_APT_CONF='Acquire::Check-Valid-Until "false";'
+              DEBOOTSTRAP_OPTS='--no-check-gpg'
               ;;
             11)
               SUITE=buster
               MIRROR=http://archive.debian.org/debian
               EXTRA_APT_CONF='Acquire::Check-Valid-Until "false";'
+              DEBOOTSTRAP_OPTS='--no-check-gpg'
               ;;
             17)
               SUITE=bookworm
               MIRROR=http://deb.debian.org/debian
               EXTRA_APT_CONF=''
+              DEBOOTSTRAP_OPTS=''
               ;;
             21)
               SUITE=trixie
               MIRROR=http://deb.debian.org/debian
               EXTRA_APT_CONF=''
+              DEBOOTSTRAP_OPTS=''
               ;;
             25)
               SUITE=sid
               MIRROR=http://deb.debian.org/debian
               EXTRA_APT_CONF=''
+              DEBOOTSTRAP_OPTS=''
               ;;
             *)
               echo "不支持的 JDK 版本: $JAVA" >&2
@@ -95,21 +101,30 @@ jobs:
             echo "suite=$SUITE"
             echo "mirror=$MIRROR"
             echo "extra_apt_conf=$EXTRA_APT_CONF"
+            echo "debootstrap_opts=$DEBOOTSTRAP_OPTS"
           } >> "$GITHUB_OUTPUT"
 
       - name: debootstrap 第一阶段（--foreign）
         run: |
           SUITE=${{ steps.meta.outputs.suite }}
           MIRROR=${{ steps.meta.outputs.mirror }}
+          OPTS=${{ steps.meta.outputs.debootstrap_opts }}
           sudo mkdir -p rootfs
           # --variant=minbase：仅安装最小必备包（apt + dpkg），比默认 buildd/important
           # 少几十个包，qemu 模拟下解包时间显著缩短。
-          sudo debootstrap --arch=arm64 --variant=minbase --foreign "$SUITE" rootfs "$MIRROR"
+          # archive 旧版本（jessie/buster）需 --no-check-gpg：签名密钥已从
+          # debian-archive-keyring 移除，无法校验。
+          # shellcheck disable=SC2086  # OPTS 需要分词展开
+          sudo debootstrap --arch=arm64 --variant=minbase --foreign $OPTS "$SUITE" rootfs "$MIRROR"
           # 复制 qemu 静态二进制到 rootfs，供 chroot 内执行 arm64 程序
           sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
 
       - name: debootstrap 第二阶段（chroot 内完成配置）
-        run: sudo chroot rootfs /debootstrap/debootstrap --second-stage
+        run: |
+          OPTS=${{ steps.meta.outputs.debootstrap_opts }}
+          # archive 旧版本同样需要 --no-check-gpg（第二阶段会重新校验）
+          # shellcheck disable=SC2086
+          sudo chroot rootfs /debootstrap/debootstrap $OPTS --second-stage
 
       - name: 安装 OpenJDK
         run: |
@@ -126,6 +141,12 @@ jobs:
           # 确保 sources.list 指向正确镜像（debootstrap 已写，但 archive 旧版本
           # 可能需显式覆盖；此处统一重写以确保无误）
           echo "deb $MIRROR $SUITE main" | sudo tee rootfs/etc/apt/sources.list > /dev/null
+          # archive 旧版本（jessie/buster）的 Release 文件未经可信密钥签名，
+          # apt 需显式放行；否则 apt-get update 会因 NO_PUBKEY 失败。
+          APT_TRUSTED_OPTS=""
+          if [ -n "$EXTRA_APT_CONF" ]; then
+            APT_TRUSTED_OPTS='--allow-insecure-repositories --allow-unauthenticated'
+          fi
           # bind mount /proc 与 /sys：OpenJDK 的 postinst 脚本会调用 java 生成
           # cacerts，而 java 在 chroot 里需要 /proc 才能启动（否则报
           # "the java command requires a mounted proc fs (/proc)"）。
@@ -133,14 +154,17 @@ jobs:
           sudo mount --bind /proc rootfs/proc
           sudo mount --bind /sys rootfs/sys
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
-          sudo chroot rootfs apt-get update
+          # shellcheck disable=SC2086
+          sudo chroot rootfs apt-get update $APT_TRUSTED_OPTS
           # postinst 可能仍偶发失败（如 /sys 只读），重试一次以收敛
-          sudo chroot rootfs apt-get install -y "openjdk-${JAVA}-jre-headless" || {
+          # shellcheck disable=SC2086
+          sudo chroot rootfs apt-get install -y $APT_TRUSTED_OPTS "openjdk-${JAVA}-jre-headless" || {
             echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
             sudo chroot rootfs dpkg --configure -a
           }
           # 安装 locales 并生成 zh_CN.UTF-8（中文环境），让容器内程序能输出中文
-          sudo chroot rootfs apt-get install -y locales || true
+          # shellcheck disable=SC2086
+          sudo chroot rootfs apt-get install -y $APT_TRUSTED_OPTS locales || true
           sudo chroot rootfs sed -i 's/^# *\(zh_CN.UTF-8 UTF-8\)/\1/' /etc/locale.gen
           sudo chroot rootfs locale-gen zh_CN.UTF-8 || true
           # 设置系统默认 locale
