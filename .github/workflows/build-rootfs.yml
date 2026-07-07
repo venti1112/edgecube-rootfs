@@ -59,7 +59,9 @@ jobs:
         run: |
           SUITE=${{ steps.meta.outputs.suite }}
           sudo mkdir -p rootfs
-          sudo debootstrap --arch=arm64 --foreign "$SUITE" rootfs http://deb.debian.org/debian
+          # --variant=minbase：仅安装最小必备包（apt + dpkg），比默认 buildd/important
+          # 少几十个包，qemu 模拟下解包时间显著缩短。
+          sudo debootstrap --arch=arm64 --variant=minbase --foreign "$SUITE" rootfs http://deb.debian.org/debian
           # 复制 qemu 静态二进制到 rootfs，供 chroot 内执行 arm64 程序
           sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
 
