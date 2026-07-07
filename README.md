@@ -37,19 +37,28 @@ Android JRE 兼容性问题。tiny-computer/images 提供的现成 rootfs 不预
 
 ## 产物说明
 
-| 文件 | 内容 | Debian 版本 | 仓库源 |
-| --- | --- | --- | --- |
-| `edgecube-rootfs-jdk8-arm64-*.tar.zst` | OpenJDK 8 | jessie（EOL） | archive.debian.org |
-| `edgecube-rootfs-jdk11-arm64-*.tar.zst` | OpenJDK 11 | buster（EOL） | archive.debian.org |
-| `edgecube-rootfs-jdk17-arm64-*.tar.zst` | OpenJDK 17 | bookworm | deb.debian.org |
-| `edgecube-rootfs-jdk21-arm64-*.tar.zst` | OpenJDK 21 | trixie | deb.debian.org |
-| `edgecube-rootfs-jdk25-arm64-*.tar.zst` | OpenJDK 25 | sid | deb.debian.org |
+统一基于 Debian bookworm（稳定、qemu-user-static 兼容性好）。
+
+| 文件 | JDK 来源 | 说明 |
+| --- | --- | --- |
+| `edgecube-rootfs-jdk8-arm64-*.tar.zst` | Adoptium Temurin 8 | Debian 原生不含 JDK 8 |
+| `edgecube-rootfs-jdk11-arm64-*.tar.zst` | Adoptium Temurin 11 | Debian 原生不含 JDK 11 |
+| `edgecube-rootfs-jdk17-arm64-*.tar.zst` | Debian openjdk-17-jre-headless | 原生包 |
+| `edgecube-rootfs-jdk21-arm64-*.tar.zst` | Debian openjdk-21-jre-headless | 原生包 |
+| `edgecube-rootfs-jdk25-arm64-*.tar.zst` | Adoptium Temurin 25 | Debian 原生不含 JDK 25 |
 
 - 架构：arm64 (aarch64)
 - 打包格式：zstd 压缩的 tar
 - 已排除 `dev`/`proc`/`sys` 伪文件系统目录（proot 启动时自动 bind）
 - 已清理 apt 缓存与临时文件，体积约 200-300 MB
 - 预装 `locales` 并生成 `zh_CN.UTF-8`，默认中文环境
+
+**为什么 JDK 8/11/25 用 Adoptium？**
+
+Debian bookworm 原生只提供 JDK 17。老版本（8/11）在 jessie/buster 上构建时，
+jessie 的 glibc 2.19 在 qemu-user-static 下 ldconfig 会段错误，buster 的
+archive.debian.org 签名密钥已失效。Adoptium 提供 arm64 的预编译二进制，
+适配任何 glibc 版本，避开了所有这些问题。
 
 ## 本地构建（可选）
 

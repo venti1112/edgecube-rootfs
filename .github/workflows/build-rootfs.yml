@@ -7,12 +7,16 @@ name: Build rootfs
 #   1. 手动触发（Actions → Run workflow），可选 JDK 8 / 11 / 17 / 21 / 25
 #   2. 推送 v* tag 自动构建并发布 Release
 #
-# JDK → Debian 版本映射：
-#   8  → jessie   （archive.debian.org，已 EOL）
-#   11 → buster   （archive.debian.org，已 EOL）
-#   17 → bookworm （稳定）
-#   21 → trixie   （testing）
-#   25 → sid      （unstable）
+# 策略：
+#   - 统一用 Debian bookworm（稳定、qemu-user-static 兼容性好）作为 rootfs 基础
+#   - JDK 17 / 21：用 Debian 原生 openjdk-X-jre-headless 包
+#   - JDK 8 / 11 / 25：用 Adoptium Temurin（Eclipse Adoptium 提供 arm64 二进制，
+#     适配任何 glibc 版本，避免老 Debian jessie/buster 在 qemu 下的兼容性问题）
+#
+# 为什么不用 jessie/buster：
+#   jessie 的 glibc 2.19 在 qemu-user-static 下 ldconfig 会段错误；
+#   buster 虽可用但 archive.debian.org 签名密钥已失效。统一用 bookworm +
+#   Adoptium 二进制避免了所有这些问题，且最终 rootfs 体积更小。
 
 on:
   workflow_dispatch:
@@ -44,55 +48,33 @@ jobs:
       - name: 安装构建依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y debootstrap qemu-user-static zstd debian-archive-keyring
+          sudo apt-get install -y debootstrap qemu-user-static zstd debian-archive-keyring wget gnupg
 
       - name: 注册 QEMU binfmt（x86 上跑 arm64）
         # --reset -p yes：重置 binfmt 并持久化注册（F 标志，解释器加载进内核）
         run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
 
-      - name: 解析 Debian 版本与仓库源
+      - name: 解析 JDK 来源
         id: meta
         run: |
           JAVA="${{ github.event.inputs.java_version || '21' }}"
+          # 统一用 bookworm（稳定 + qemu 兼容）
+          SUITE=bookworm
+          MIRROR=http://deb.debian.org/debian
+          # JDK 17/21 用 Debian 原生包；8/11/25 用 Adoptium Temurin
           case "$JAVA" in
-            8)
-              SUITE=jessie
-              MIRROR=http://archive.debian.org/debian
-              # jessie 已 EOL：archive 仓库不再刷新 Release 时间戳，且签名密钥
-              # 已从当前 debian-archive-keyring 移除，必须跳过 GPG 校验。
-              EXTRA_APT_CONF='Acquire::Check-Valid-Until "false";'
-              DEBOOTSTRAP_OPTS='--no-check-gpg'
+            17|21)
+              JDK_SOURCE="debian"
               ;;
-            11)
-              SUITE=buster
-              MIRROR=http://archive.debian.org/debian
-              EXTRA_APT_CONF='Acquire::Check-Valid-Until "false";'
-              DEBOOTSTRAP_OPTS='--no-check-gpg'
-              ;;
-            17)
-              SUITE=bookworm
-              MIRROR=http://deb.debian.org/debian
-              EXTRA_APT_CONF=''
-              DEBOOTSTRAP_OPTS=''
-              ;;
-            21)
-              SUITE=trixie
-              MIRROR=http://deb.debian.org/debian
-              EXTRA_APT_CONF=''
-              DEBOOTSTRAP_OPTS=''
-              ;;
-            25)
-              SUITE=sid
-              MIRROR=http://deb.debian.org/debian
-              EXTRA_APT_CONF=''
-              DEBOOTSTRAP_OPTS=''
+            8|11|25)
+              JDK_SOURCE="adoptium"
               ;;
             *)
               echo "不支持的 JDK 版本: $JAVA" >&2
               exit 1
               ;;
           esac
-          # 兜底：runner 上的 debootstrap 可能没有 trixie/sid 脚本，复用 sid
+          # 兜底：runner 上的 debootstrap 可能没有 bookworm 脚本
           if [ ! -f "/usr/share/debootstrap/scripts/$SUITE" ]; then
             sudo ln -sf sid "/usr/share/debootstrap/scripts/$SUITE"
           fi
@@ -100,28 +82,22 @@ jobs:
             echo "java=$JAVA"
             echo "suite=$SUITE"
             echo "mirror=$MIRROR"
-            echo "extra_apt_conf=$EXTRA_APT_CONF"
-            echo "debootstrap_opts=$DEBOOTSTRAP_OPTS"
+            echo "jdk_source=$JDK_SOURCE"
           } >> "$GITHUB_OUTPUT"
 
       - name: debootstrap 第一阶段（--foreign）
         run: |
           SUITE=${{ steps.meta.outputs.suite }}
           MIRROR=${{ steps.meta.outputs.mirror }}
-          OPTS=${{ steps.meta.outputs.debootstrap_opts }}
           sudo mkdir -p rootfs
           # --variant=minbase：仅安装最小必备包（apt + dpkg），比默认 buildd/important
           # 少几十个包，qemu 模拟下解包时间显著缩短。
-          # archive 旧版本（jessie/buster）需 --no-check-gpg：签名密钥已从
-          # debian-archive-keyring 移除，无法校验。
-          # shellcheck disable=SC2086  # OPTS 需要分词展开
-          sudo debootstrap --arch=arm64 --variant=minbase --foreign $OPTS "$SUITE" rootfs "$MIRROR"
+          sudo debootstrap --arch=arm64 --variant=minbase --foreign "$SUITE" rootfs "$MIRROR"
           # 复制 qemu 静态二进制到 rootfs，供 chroot 内执行 arm64 程序
           sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
 
       - name: debootstrap 第二阶段（chroot 内完成配置）
         run: |
-          OPTS=${{ steps.meta.outputs.debootstrap_opts }}
           # 第二阶段会运行各包的 postinst 脚本，其中 base-passwd / adduser 等依赖
           # /proc 才能执行；必须先 bind mount /proc /sys 并提供 resolv.conf。
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
@@ -129,49 +105,52 @@ jobs:
           sudo mount --bind /proc rootfs/proc
           sudo mount --bind /sys rootfs/sys
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
-          # archive 旧版本同样需要 --no-check-gpg（第二阶段会重新校验）
-          # shellcheck disable=SC2086
-          sudo chroot rootfs /debootstrap/debootstrap $OPTS --second-stage
+          sudo chroot rootfs /debootstrap/debootstrap --second-stage
 
       - name: 安装 OpenJDK
         run: |
           JAVA=${{ steps.meta.outputs.java }}
-          SUITE=${{ steps.meta.outputs.suite }}
-          MIRROR=${{ steps.meta.outputs.mirror }}
-          EXTRA_APT_CONF=${{ steps.meta.outputs.extra_apt_conf }}
+          JDK_SOURCE=${{ steps.meta.outputs.jdk_source }}
           # chroot 内 apt 需要联网解析域名
           sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
-          # 对 archive.debian.org 的旧版本（jessie/buster），写入 Check-Valid-Until false
-          if [ -n "$EXTRA_APT_CONF" ]; then
-            echo "$EXTRA_APT_CONF" | sudo tee rootfs/etc/apt/apt.conf.d/99no-check-valid-until > /dev/null
-          fi
-          # 确保 sources.list 指向正确镜像（debootstrap 已写，但 archive 旧版本
-          # 可能需显式覆盖；此处统一重写以确保无误）
-          echo "deb $MIRROR $SUITE main" | sudo tee rootfs/etc/apt/sources.list > /dev/null
-          # archive 旧版本（jessie/buster）的 Release 文件未经可信密钥签名，
-          # apt 需显式放行；否则 apt-get update 会因 NO_PUBKEY 失败。
-          APT_TRUSTED_OPTS=""
-          if [ -n "$EXTRA_APT_CONF" ]; then
-            APT_TRUSTED_OPTS='--allow-insecure-repositories --allow-unauthenticated'
-          fi
           # bind mount /proc 与 /sys：OpenJDK 的 postinst 脚本会调用 java 生成
-          # cacerts，而 java 在 chroot 里需要 /proc 才能启动（否则报
-          # "the java command requires a mounted proc fs (/proc)"）。
+          # cacerts，而 java 在 chroot 里需要 /proc 才能启动。
           sudo mkdir -p rootfs/proc rootfs/sys
           sudo mount --bind /proc rootfs/proc
           sudo mount --bind /sys rootfs/sys
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
-          # shellcheck disable=SC2086
-          sudo chroot rootfs apt-get update $APT_TRUSTED_OPTS
-          # postinst 可能仍偶发失败（如 /sys 只读），重试一次以收敛
-          # shellcheck disable=SC2086
-          sudo chroot rootfs apt-get install -y $APT_TRUSTED_OPTS "openjdk-${JAVA}-jre-headless" || {
-            echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
-            sudo chroot rootfs dpkg --configure -a
-          }
+          sudo chroot rootfs apt-get update
+
+          if [ "$JDK_SOURCE" = "debian" ]; then
+            # Debian 原生 openjdk-X-jre-headless
+            sudo chroot rootfs apt-get install -y "openjdk-${JAVA}-jre-headless" || {
+              echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
+              sudo chroot rootfs dpkg --configure -a
+            }
+          else
+            # Adoptium Temurin JDK（arm64 二进制，适配任何 glibc）
+            # 1. 添加 Adoptium APT 仓库
+            sudo chroot rootfs apt-get install -y wget apt-transport-https gnupg || true
+            # Adoptium 官方密钥
+            sudo chroot rootfs bash -c 'wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg'
+            sudo chroot rootfs bash -c 'echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(cat /etc/os-release | grep VERSION_CODENAME | cut -d= -f2) main" > /etc/apt/sources.list.d/adoptium.list'
+            sudo chroot rootfs apt-get update
+            # temurin-8-jre / temurin-11-jre / temurin-25-jre（arms 包名）
+            sudo chroot rootfs apt-get install -y "temurin-${JAVA}-jre" || {
+              echo "--- apt 安装失败，尝试直接下载 tar 包 ---"
+              # 兜底：直接从 Adoptium API 下载 tar 包解压
+              sudo chroot rootfs bash -c "
+                wget -qO /tmp/jdk.tar.gz 'https://api.adoptium.net/v3/binary/latest/${JAVA}/ga/linux/aarch64/jre/hotspot/normal/eclipse?project=jdk'
+                mkdir -p /opt/java
+                tar -xzf /tmp/jdk.tar.gz -C /opt/java --strip-components=1
+                rm /tmp/jdk.tar.gz
+                ln -sf /opt/java/bin/java /usr/bin/java
+              "
+            }
+          fi
+
           # 安装 locales 并生成 zh_CN.UTF-8（中文环境），让容器内程序能输出中文
-          # shellcheck disable=SC2086
-          sudo chroot rootfs apt-get install -y $APT_TRUSTED_OPTS locales || true
+          sudo chroot rootfs apt-get install -y locales || true
           sudo chroot rootfs sed -i 's/^# *\(zh_CN.UTF-8 UTF-8\)/\1/' /etc/locale.gen
           sudo chroot rootfs locale-gen zh_CN.UTF-8 || true
           # 设置系统默认 locale
