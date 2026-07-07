@@ -8,15 +8,16 @@ name: Build rootfs
 #   2. 推送 v* tag 自动构建并发布 Release
 #
 # 策略：
-#   - 统一用 Debian bookworm（稳定、qemu-user-static 兼容性好）作为 rootfs 基础
-#   - JDK 17 / 21：用 Debian 原生 openjdk-X-jre-headless 包
-#   - JDK 8 / 11 / 25：用 Adoptium Temurin（Eclipse Adoptium 提供 arm64 二进制，
-#     适配任何 glibc 版本，避免老 Debian jessie/buster 在 qemu 下的兼容性问题）
+#   - 统一用 Debian trixie（当前 testing，将成下个稳定版；glibc/工具链最新）
+#     作为 rootfs 基础
+#   - JDK 17 / 21 / 25：用 Debian 原生 openjdk-X-jre-headless 包（trixie 提供）
+#   - JDK 8 / 11：用 Adoptium Temurin（Eclipse Adoptium 提供 arm64 二进制，
+#     适配新 glibc；trixie 仓库不含这两个版本）
 #
 # 为什么不用 jessie/buster：
 #   jessie 的 glibc 2.19 在 qemu-user-static 下 ldconfig 会段错误；
-#   buster 虽可用但 archive.debian.org 签名密钥已失效。统一用 bookworm +
-#   Adoptium 二进制避免了所有这些问题，且最终 rootfs 体积更小。
+#   buster 虽可用但 archive.debian.org 签名密钥已失效。统一用 trixie +
+#   Adoptium 二进制避免了所有这些问题，且 base 版本最新。
 
 on:
   workflow_dispatch:
@@ -58,15 +59,16 @@ jobs:
         id: meta
         run: |
           JAVA="${{ github.event.inputs.java_version || '21' }}"
-          # 统一用 bookworm（稳定 + qemu 兼容）
-          SUITE=bookworm
+          # 统一用 trixie（当前 testing，将成下个稳定版；glibc/工具链最新，
+          # qemu-user-static 兼容性好）。trixie 原生提供 openjdk-17/21/25。
+          SUITE=trixie
           MIRROR=http://deb.debian.org/debian
-          # JDK 17/21 用 Debian 原生包；8/11/25 用 Adoptium Temurin
+          # JDK 17/21/25 用 Debian 原生包；8/11 用 Adoptium Temurin（trixie 无原生）
           case "$JAVA" in
-            17|21)
+            17|21|25)
               JDK_SOURCE="debian"
               ;;
-            8|11|25)
+            8|11)
               JDK_SOURCE="adoptium"
               ;;
             *)
@@ -74,7 +76,7 @@ jobs:
               exit 1
               ;;
           esac
-          # 兜底：runner 上的 debootstrap 可能没有 bookworm 脚本
+          # 兜底：runner 上的 debootstrap 可能没有 trixie 脚本，复用 sid
           if [ ! -f "/usr/share/debootstrap/scripts/$SUITE" ]; then
             sudo ln -sf sid "/usr/share/debootstrap/scripts/$SUITE"
           fi

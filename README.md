@@ -37,15 +37,15 @@ Android JRE 兼容性问题。tiny-computer/images 提供的现成 rootfs 不预
 
 ## 产物说明
 
-统一基于 Debian bookworm（稳定、qemu-user-static 兼容性好）。
+统一基于 Debian trixie（当前 testing，将成下个稳定版；glibc/工具链最新）。
 
 | 文件 | JDK 来源 | 说明 |
 | --- | --- | --- |
-| `edgecube-rootfs-jdk8-arm64-*.tar.zst` | Adoptium Temurin 8 | Debian 原生不含 JDK 8 |
-| `edgecube-rootfs-jdk11-arm64-*.tar.zst` | Adoptium Temurin 11 | Debian 原生不含 JDK 11 |
+| `edgecube-rootfs-jdk8-arm64-*.tar.zst` | Adoptium Temurin 8 | trixie 仓库不含 JDK 8 |
+| `edgecube-rootfs-jdk11-arm64-*.tar.zst` | Adoptium Temurin 11 | trixie 仓库不含 JDK 11 |
 | `edgecube-rootfs-jdk17-arm64-*.tar.zst` | Debian openjdk-17-jre-headless | 原生包 |
 | `edgecube-rootfs-jdk21-arm64-*.tar.zst` | Debian openjdk-21-jre-headless | 原生包 |
-| `edgecube-rootfs-jdk25-arm64-*.tar.zst` | Adoptium Temurin 25 | Debian 原生不含 JDK 25 |
+| `edgecube-rootfs-jdk25-arm64-*.tar.zst` | Debian openjdk-25-jre-headless | 原生包 |
 
 - 架构：arm64 (aarch64)
 - 打包格式：zstd 压缩的 tar
@@ -53,12 +53,13 @@ Android JRE 兼容性问题。tiny-computer/images 提供的现成 rootfs 不预
 - 已清理 apt 缓存与临时文件，体积约 200-300 MB
 - 预装 `locales` 并生成 `zh_CN.UTF-8`，默认中文环境
 
-**为什么 JDK 8/11/25 用 Adoptium？**
+**为什么 JDK 8/11 用 Adoptium？**
 
-Debian bookworm 原生只提供 JDK 17。老版本（8/11）在 jessie/buster 上构建时，
-jessie 的 glibc 2.19 在 qemu-user-static 下 ldconfig 会段错误，buster 的
-archive.debian.org 签名密钥已失效。Adoptium 提供 arm64 的预编译二进制，
-适配任何 glibc 版本，避开了所有这些问题。
+Debian trixie 仓库只提供 JDK 17/21/25。JDK 8/11 用 Adoptium Temurin 的
+arm64 预编译二进制（适配新 glibc）。不在 jessie/buster 上构建是因为
+jessie 的 glibc 2.19 在 qemu-user-static 下 ldconfig 会段错误，
+buster 的 archive.debian.org 签名密钥已失效。统一用 trixie 保证了
+base 版本最新，且避开了老 Debian 的所有兼容性问题。
 
 ## 本地构建（可选）
 
