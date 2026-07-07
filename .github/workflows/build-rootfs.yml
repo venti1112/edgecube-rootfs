@@ -122,6 +122,13 @@ jobs:
       - name: debootstrap 第二阶段（chroot 内完成配置）
         run: |
           OPTS=${{ steps.meta.outputs.debootstrap_opts }}
+          # 第二阶段会运行各包的 postinst 脚本，其中 base-passwd / adduser 等依赖
+          # /proc 才能执行；必须先 bind mount /proc /sys 并提供 resolv.conf。
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo mkdir -p rootfs/proc rootfs/sys
+          sudo mount --bind /proc rootfs/proc
+          sudo mount --bind /sys rootfs/sys
+          trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
           # archive 旧版本同样需要 --no-check-gpg（第二阶段会重新校验）
           # shellcheck disable=SC2086
           sudo chroot rootfs /debootstrap/debootstrap $OPTS --second-stage
