@@ -37,15 +37,19 @@ Android JRE 兼容性问题。tiny-computer/images 提供的现成 rootfs 不预
 
 ## 产物说明
 
-| 文件 | 内容 |
-| --- | --- |
-| `edgecube-rootfs-jdk17-arm64-*.tar.zst` | Debian Bookworm + OpenJDK 17 |
-| `edgecube-rootfs-jdk21-arm64-*.tar.zst` | Debian Trixie + OpenJDK 21 |
+| 文件 | 内容 | Debian 版本 | 仓库源 |
+| --- | --- | --- | --- |
+| `edgecube-rootfs-jdk8-arm64-*.tar.zst` | OpenJDK 8 | jessie（EOL） | archive.debian.org |
+| `edgecube-rootfs-jdk11-arm64-*.tar.zst` | OpenJDK 11 | buster（EOL） | archive.debian.org |
+| `edgecube-rootfs-jdk17-arm64-*.tar.zst` | OpenJDK 17 | bookworm | deb.debian.org |
+| `edgecube-rootfs-jdk21-arm64-*.tar.zst` | OpenJDK 21 | trixie | deb.debian.org |
+| `edgecube-rootfs-jdk25-arm64-*.tar.zst` | OpenJDK 25 | sid | deb.debian.org |
 
 - 架构：arm64 (aarch64)
 - 打包格式：zstd 压缩的 tar
 - 已排除 `dev`/`proc`/`sys` 伪文件系统目录（proot 启动时自动 bind）
 - 已清理 apt 缓存与临时文件，体积约 200-300 MB
+- 预装 `locales` 并生成 `zh_CN.UTF-8`，默认中文环境
 
 ## 本地构建（可选）
 
