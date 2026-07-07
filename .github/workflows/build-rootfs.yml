@@ -1,0 +1,120 @@
+name: Build rootfs
+
+# 为 EdgeCube proot 集成构建含原版 OpenJDK 的 arm64 Debian rootfs。
+# 产物 rootfs.tar.zst 可直接在 EdgeCube「运行环境」页导入。
+#
+# 触发方式：
+#   1. 手动触发（Actions → Run workflow），可选 JDK 17 或 21
+#   2. 推送 v* tag 自动构建并发布 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      java_version:
+        description: 'OpenJDK 版本'
+        required: true
+        default: '21'
+        type: choice
+        options:
+          - '17'
+          - '21'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # tag 触发时创建 Release 需要
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap qemu-user-static zstd debian-archive-keyring
+
+      - name: 注册 QEMU binfmt（x86 上跑 arm64）
+        # --reset -p yes：重置 binfmt 并持久化注册（F 标志，解释器加载进内核）
+        run: docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+
+      - name: 解析 Debian 版本
+        id: meta
+        run: |
+          JAVA="${{ github.event.inputs.java_version || '21' }}"
+          if [ "$JAVA" = "17" ]; then
+            echo "suite=bookworm" >> "$GITHUB_OUTPUT"
+          else
+            echo "suite=trixie" >> "$GITHUB_OUTPUT"
+            # 兜底：runner 上的 debootstrap 可能没有 trixie 脚本，复用 sid
+            if [ ! -f /usr/share/debootstrap/scripts/trixie ]; then
+              sudo ln -sf sid /usr/share/debootstrap/scripts/trixie
+            fi
+          fi
+          echo "java=$JAVA" >> "$GITHUB_OUTPUT"
+
+      - name: debootstrap 第一阶段（--foreign）
+        run: |
+          SUITE=${{ steps.meta.outputs.suite }}
+          sudo mkdir -p rootfs
+          sudo debootstrap --arch=arm64 --foreign "$SUITE" rootfs http://deb.debian.org/debian
+          # 复制 qemu 静态二进制到 rootfs，供 chroot 内执行 arm64 程序
+          sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
+
+      - name: debootstrap 第二阶段（chroot 内完成配置）
+        run: sudo chroot rootfs /debootstrap/debootstrap --second-stage
+
+      - name: 安装 OpenJDK
+        run: |
+          JAVA=${{ steps.meta.outputs.java }}
+          # chroot 内 apt 需要联网解析域名
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo chroot rootfs apt-get update
+          sudo chroot rootfs apt-get install -y "openjdk-${JAVA}-jre-headless"
+
+      - name: 验证 Java 可用
+        run: |
+          test -x rootfs/usr/bin/java || { echo "ERROR: /usr/bin/java 不存在"; exit 1; }
+          echo "=== java -version ==="
+          sudo chroot rootfs /usr/bin/java -version || true
+
+      - name: 清理 rootfs
+        run: |
+          sudo chroot rootfs apt-get clean
+          sudo rm -rf rootfs/var/lib/apt/lists/* rootfs/tmp/* rootfs/var/tmp/*
+          # 移除构建期临时文件，避免打包进产物
+          sudo rm -f rootfs/usr/bin/qemu-aarch64-static
+          sudo rm -f rootfs/etc/resolv.conf
+
+      - name: 打包 rootfs.tar.zst
+        id: pkg
+        run: |
+          JAVA=${{ steps.meta.outputs.java }}
+          DATE=$(date -u +%Y%m%d)
+          FILENAME="edgecube-rootfs-jdk${JAVA}-arm64-${DATE}.tar.zst"
+          # 排除伪文件系统目录（proot 启动时自动 bind）与 l2s 临时文件
+          sudo tar -C rootfs \
+            --exclude=dev \
+            --exclude=proc \
+            --exclude=sys \
+            --exclude='*.l2s.*' \
+            -I zstd -cpf "$FILENAME" .
+          echo "filename=$FILENAME" >> "$GITHUB_OUTPUT"
+          echo "=== 产物信息 ==="
+          ls -lh "$FILENAME"
+
+      - name: 上传 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.filename }}
+          path: ${{ steps.pkg.outputs.filename }}
+          compression-level: 0   # 产物已是 zstd 压缩，无需再压缩
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.pkg.outputs.filename }}
+          generate_release_notes: true

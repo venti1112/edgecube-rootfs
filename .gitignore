@@ -1,0 +1,5 @@
+# 本地构建产生的 rootfs 目录与 tar 包
+rootfs/
+*.tar.zst
+*.tar.xz
+*.tar.gz
