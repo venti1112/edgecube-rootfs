@@ -41,6 +41,7 @@ on:
           - 'php'
           - 'node'
           - 'python'
+          - 'box64'
           - 'generic'
       env_version:
         description: '环境主版本号（如 java 填 21，php 填 8.3，留空走 java_version 兼容）'
@@ -100,6 +101,7 @@ jobs:
               php) ENV_VERSION="8.3" ;;
               node) ENV_VERSION="22" ;;
               python) ENV_VERSION="3.13" ;;
+              box64) ENV_VERSION="" ;;
               generic) ENV_VERSION="" ;;
               *) ENV_VERSION="" ;;
             esac
@@ -143,6 +145,16 @@ jobs:
               ENV_PKG_NAME="python3"
               ENV_MAIN_BIN="/usr/bin/python3"
               SERVER_FILE_HINT=".py"
+              ENV_ARGS=""
+              ;;
+            box64)
+              # box64：ARM64 上运行 x86_64 二进制的模拟器。
+              # 源码编译安装到 /usr/local/bin/box64，用户在实例配置中选择
+              # x86_64 服务端文件，由 box64 自动接管执行。
+              ENV_SOURCE="box64-compile"
+              ENV_PKG_NAME=""
+              ENV_MAIN_BIN="/usr/local/bin/box64"
+              SERVER_FILE_HINT=""
               ENV_ARGS=""
               ;;
             generic)
@@ -197,6 +209,21 @@ jobs:
           sudo mount --bind /sys rootfs/sys
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
           sudo chroot rootfs /debootstrap/debootstrap --second-stage
+
+      - name: 覆盖 rootfs apt 源
+        run: |
+          # 用完整的 trixie 源覆盖 debootstrap 默认生成的 sources.list，
+          # 确保 main / contrib / non-free / non-free-firmware / updates /
+          # backports / security 全部可用。
+          sudo tee rootfs/etc/apt/sources.list > /dev/null <<'APT'
+          deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+          deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+          deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+          deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+          APT
+          sudo chown root:root rootfs/etc/apt/sources.list
+          echo "=== rootfs /etc/apt/sources.list ==="
+          sudo cat rootfs/etc/apt/sources.list
 
       - name: 安装目标运行时
         run: |
@@ -255,6 +282,26 @@ jobs:
                 }
               fi
               ;;
+            box64)
+              # box64：从源码编译安装 ARM64 版 box64（含 ARM_DYNAREC 动态重编译）。
+              # 在 qemu-user-static 模拟的 arm64 chroot 内原生编译，产出 arm64 二进制。
+              echo "=== 安装 box64 编译依赖 ==="
+              sudo chroot rootfs apt-get install -y git cmake build-essential
+              echo "=== 克隆并编译 box64 ==="
+              sudo chroot rootfs bash -c '
+                set -e
+                git clone --depth=1 https://github.com/ptitSeb/box64 /tmp/box64
+                cd /tmp/box64
+                mkdir build && cd build
+                cmake .. -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+                make -j"$(nproc)"
+                make install
+                cd /
+                rm -rf /tmp/box64
+              '
+              echo "=== box64 安装完成 ==="
+              sudo chroot rootfs /usr/local/bin/box64 --version || true
+              ;;
             generic)
               # 纯容器：不预装任何特定运行时，仅基础系统。
               echo "=== generic 环境：跳过运行时安装 ==="
@@ -280,6 +327,16 @@ jobs:
           if [ "$ENV_TYPE" = "generic" ]; then
             echo "=== generic 环境：跳过主程序验证 ==="
             ENV_VER=""
+          elif [ "$ENV_TYPE" = "box64" ]; then
+            test -x "rootfs${ENV_MAIN_BIN}" || {
+              echo "ERROR: ${ENV_MAIN_BIN} 不存在或不可执行"
+              exit 1
+            }
+            echo "=== box64 --version ==="
+            ENV_OUT=$(sudo chroot rootfs "$ENV_MAIN_BIN" --version 2>&1 || true)
+            echo "$ENV_OUT"
+            ENV_VER=$(echo "$ENV_OUT" | head -1)
+            echo "env_runtime_version=$ENV_VER" >> "$GITHUB_ENV"
           else
             test -x "rootfs${ENV_MAIN_BIN}" || {
               echo "ERROR: ${ENV_MAIN_BIN} 不存在或不可执行"
@@ -328,6 +385,7 @@ jobs:
               "php": "PHP",
               "node": "Node.js",
               "python": "Python",
+              "box64": "Box64",
               "generic": "Debian Container",
           }
           base_name = name_map.get(env_type, env_type)
@@ -380,6 +438,7 @@ jobs:
           #   php    → edgecube-rootfs-php8.3-arm64-YYYYMMDD.tar.zst
           #   node   → edgecube-rootfs-node22-arm64-YYYYMMDD.tar.zst
           #   python → edgecube-rootfs-python3.13-arm64-YYYYMMDD.tar.zst
+          #   box64  → edgecube-rootfs-box64-arm64-YYYYMMDD.tar.zst
           #   generic→ edgecube-rootfs-generic-arm64-YYYYMMDD.tar.zst
           case "$ENV_TYPE" in
             java)   TAG="jdk${ENV_VERSION}" ;;
