@@ -247,6 +247,19 @@ jobs:
           echo "=== rootfs /etc/apt/sources.list ==="
           sudo cat rootfs/etc/apt/sources.list
 
+      - name: 刷新包索引并全量升级
+        run: |
+          # 覆盖 apt 源后先 update + full-upgrade，确保 rootfs 内所有基础包
+          # 从新源拿到最新版本（含安全更新），避免后续安装运行时时因基础包
+          # 版本不匹配（如 glibc/openssl/ca-certificates）而失败。
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo mkdir -p rootfs/proc rootfs/sys
+          sudo mount --bind /proc rootfs/proc
+          sudo mount --bind /sys rootfs/sys
+          trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
+          sudo chroot rootfs apt-get update
+          sudo chroot rootfs apt-get full-upgrade -y
+
       - name: 安装目标运行时
         run: |
           ENV_TYPE=${{ steps.meta.outputs.env_type }}
@@ -263,7 +276,6 @@ jobs:
           sudo mount --bind /proc rootfs/proc
           sudo mount --bind /sys rootfs/sys
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
-          sudo chroot rootfs apt-get update
 
           case "$ENV_TYPE" in
             java)
