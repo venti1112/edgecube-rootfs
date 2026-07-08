@@ -210,11 +210,33 @@ jobs:
           trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
           sudo chroot rootfs /debootstrap/debootstrap --second-stage
 
+      - name: 安装 ca-certificates（为 HTTPS apt 源做准备）
+        run: |
+          # minbase 变体不含 ca-certificates，若直接用 HTTPS 源 apt-get update
+          # 会因无法验证 SSL 证书而全部失败（error:0A000086:certificate verify
+          # failed）。此处先用 debootstrap 默认的 HTTP 源安装 ca-certificates，
+          # 之后再覆盖为完整的 HTTPS 源。
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo mkdir -p rootfs/proc rootfs/sys
+          sudo mount --bind /proc rootfs/proc
+          sudo mount --bind /sys rootfs/sys
+          trap 'sudo umount rootfs/proc rootfs/sys 2>/dev/null || true' EXIT
+          echo "=== 当前 sources.list（debootstrap 默认 HTTP 源）==="
+          sudo cat rootfs/etc/apt/sources.list || true
+          sudo chroot rootfs apt-get update
+          sudo chroot rootfs apt-get install -y ca-certificates || {
+            echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
+            sudo chroot rootfs dpkg --configure -a
+            sudo chroot rootfs apt-get install -y ca-certificates
+          }
+
       - name: 覆盖 rootfs apt 源
         run: |
           # 用完整的 trixie 源覆盖 debootstrap 默认生成的 sources.list，
           # 确保 main / contrib / non-free / non-free-firmware / updates /
           # backports / security 全部可用。
+          # 注意：必须先安装 ca-certificates（上一步），否则 HTTPS 源会因
+          # SSL 证书验证失败而无法使用。
           sudo tee rootfs/etc/apt/sources.list > /dev/null <<'APT'
           deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
           deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
