@@ -311,8 +311,10 @@ jobs:
           export ENV_VER="${{ env.env_runtime_version }}"
           [ -z "$ENV_VER" ] && ENV_VER="$ENV_VERSION"
           export DATE="$(date -u +%Y%m%d)"
-          python3 - <<'PY'
-          import json, os
+          # rootfs/ 目录由 debootstrap 创建，属主是 root，普通用户写不进去，
+          # 故 python 输出到 stdout，再用 sudo tee 写入 rootfs 内。
+          python3 - <<'PY' | sudo tee rootfs/edgecube-rootfs.json > /dev/null
+          import json, os, sys
           env_type = os.environ["ENV_TYPE"]
           env_version = os.environ["ENV_VERSION"]
           env_main_bin = os.environ["ENV_MAIN_BIN"]
@@ -352,13 +354,12 @@ jobs:
               "description": desc,
               "buildDate": date,
           }
-          with open("rootfs/edgecube-rootfs.json", "w") as f:
-              json.dump(manifest, f, indent=2, ensure_ascii=False)
-              f.write("\n")
+          json.dump(manifest, sys.stdout, indent=2, ensure_ascii=False)
+          sys.stdout.write("\n")
           PY
-          sudo chown root:root rootfs/edgecube-rootfs.json || true
+          sudo chown root:root rootfs/edgecube-rootfs.json
           echo "=== 清单内容 ==="
-          cat rootfs/edgecube-rootfs.json
+          sudo cat rootfs/edgecube-rootfs.json
 
       - name: 清理 rootfs
         run: |
