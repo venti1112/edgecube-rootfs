@@ -117,10 +117,10 @@ jobs:
           # 根据环境类型决定 Debian 仓包名、主程序路径与 serverFileHint
           case "$ENV_TYPE" in
             java)
-              # JDK 17/21/25 用 Debian 原生包；8/11 用 Adoptium Temurin（trixie 无原生）
+              # JDK 21/25 用 Debian 原生包；8/11/17 用 Adoptium Temurin（trixie 无原生 JDK 17）
               case "$ENV_VERSION" in
-                17|21|25) ENV_SOURCE="debian-openjdk" ;;
-                8|11) ENV_SOURCE="adoptium" ;;
+                21|25) ENV_SOURCE="debian-openjdk" ;;
+                8|11|17) ENV_SOURCE="adoptium" ;;
                 *) echo "不支持的 OpenJDK 版本: $ENV_VERSION" >&2; exit 1 ;;
               esac
               ENV_MAIN_BIN="/usr/bin/java"
