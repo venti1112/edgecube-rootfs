@@ -42,6 +42,7 @@ on:
           - 'node'
           - 'python'
           - 'box64'
+          - 'dotnet'
           - 'generic'
       env_version:
         description: '环境主版本号（如 java 填 21，php 填 8.3，留空走 java_version 兼容）'
@@ -102,6 +103,7 @@ jobs:
               node) ENV_VERSION="22" ;;
               python) ENV_VERSION="3.13" ;;
               box64) ENV_VERSION="" ;;
+              dotnet) ENV_VERSION="10.0" ;;
               generic) ENV_VERSION="" ;;
               *) ENV_VERSION="" ;;
             esac
@@ -155,6 +157,16 @@ jobs:
               ENV_PKG_NAME=""
               ENV_MAIN_BIN="/usr/local/bin/box64"
               SERVER_FILE_HINT=""
+              ENV_ARGS=""
+              ;;
+            dotnet)
+              # .NET (ASP.NET Core)：通过 Microsoft APT 源安装 aspnetcore-runtime-X.0。
+              # 主程序为 /usr/bin/dotnet，启动命令形如 `dotnet app.dll`。
+              # packages-microsoft-prod.deb 需在宿主机下载后复制进 rootfs（minbase 无 wget/curl）。
+              ENV_SOURCE="microsoft-dotnet"
+              ENV_PKG_NAME=""
+              ENV_MAIN_BIN="/usr/bin/dotnet"
+              SERVER_FILE_HINT=".dll"
               ENV_ARGS=""
               ;;
             generic)
@@ -340,6 +352,27 @@ jobs:
               # 纯容器：不预装任何特定运行时，仅基础系统。
               echo "=== generic 环境：跳过运行时安装 ==="
               ;;
+            dotnet)
+              # .NET (ASP.NET Core)：添加 Microsoft APT 源后安装 aspnetcore-runtime。
+              # minbase 不含 wget/curl，故在宿主机（已有 wget）下载 packages-microsoft-prod.deb，
+              # 复制进 rootfs 后 dpkg -i，再 apt-get update + install。
+              echo "=== 下载 packages-microsoft-prod.deb（宿主机）==="
+              wget -q "https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb" \
+                -O /tmp/packages-microsoft-prod.deb
+              sudo cp /tmp/packages-microsoft-prod.deb rootfs/tmp/
+              echo "=== 安装 Microsoft APT 源（chroot 内 dpkg -i）==="
+              sudo chroot rootfs dpkg -i /tmp/packages-microsoft-prod.deb
+              sudo rm -f rootfs/tmp/packages-microsoft-prod.deb
+              echo "=== apt-get update（刷新 Microsoft 源）==="
+              sudo chroot rootfs apt-get update
+              echo "=== 安装 aspnetcore-runtime-${ENV_VERSION} ==="
+              sudo chroot rootfs apt-get install -y "aspnetcore-runtime-${ENV_VERSION}" || {
+                echo "--- 首次安装失败，尝试 dpkg --configure -a 重试 ---"
+                sudo chroot rootfs dpkg --configure -a
+                sudo chroot rootfs apt-get install -y "aspnetcore-runtime-${ENV_VERSION}"
+              }
+              echo "=== .NET 运行时安装完成 ==="
+              ;;
             *)
               echo "未实现的 env_type: $ENV_TYPE" >&2
               exit 1
@@ -370,6 +403,19 @@ jobs:
             ENV_OUT=$(sudo chroot rootfs "$ENV_MAIN_BIN" --version 2>&1 || true)
             echo "$ENV_OUT"
             ENV_VER=$(echo "$ENV_OUT" | head -1)
+            echo "env_runtime_version=$ENV_VER" >> "$GITHUB_ENV"
+          elif [ "$ENV_TYPE" = "dotnet" ]; then
+            test -x "rootfs${ENV_MAIN_BIN}" || {
+              echo "ERROR: ${ENV_MAIN_BIN} 不存在或不可执行"
+              exit 1
+            }
+            # 仅安装了 runtime（无 SDK），dotnet --version 需要 SDK 会失败；
+            # 改用 --list-runtimes 输出已安装的运行时列表，取 ASP.NET Core 版本。
+            echo "=== dotnet --list-runtimes ==="
+            ENV_OUT=$(sudo chroot rootfs "$ENV_MAIN_BIN" --list-runtimes 2>&1 || true)
+            echo "$ENV_OUT"
+            ENV_VER=$(echo "$ENV_OUT" | grep 'Microsoft.AspNetCore.App' | head -1 | awk '{print $3}')
+            [ -z "$ENV_VER" ] && ENV_VER="${{ steps.meta.outputs.env_version }}"
             echo "env_runtime_version=$ENV_VER" >> "$GITHUB_ENV"
           else
             test -x "rootfs${ENV_MAIN_BIN}" || {
@@ -420,6 +466,7 @@ jobs:
               "node": "Node.js",
               "python": "Python",
               "box64": "Box64",
+              "dotnet": ".NET",
               "generic": "Debian Container",
           }
           base_name = name_map.get(env_type, env_type)
@@ -473,13 +520,14 @@ jobs:
           #   node   → edgecube-rootfs-node22-arm64-YYYYMMDD.tar.zst
           #   python → edgecube-rootfs-python3.13-arm64-YYYYMMDD.tar.zst
           #   box64  → edgecube-rootfs-box64-arm64-YYYYMMDD.tar.zst
+          #   dotnet → edgecube-rootfs-dotnet10.0-arm64-YYYYMMDD.tar.zst
           #   generic→ edgecube-rootfs-generic-arm64-YYYYMMDD.tar.zst
           case "$ENV_TYPE" in
             java)   TAG="jdk${ENV_VERSION}" ;;
             php)    TAG="php${ENV_VERSION}" ;;
             node)   TAG="node${ENV_VERSION}" ;;
             python) TAG="python${ENV_VERSION}" ;;
-            *)      TAG="${ENV_TYPE}" ;;
+            *)      TAG="${ENV_TYPE}${ENV_VERSION}" ;;
           esac
           FILENAME="edgecube-rootfs-${TAG}-arm64-${DATE}.tar.zst"
           # 排除伪文件系统目录（proot 启动时自动 bind）与 l2s 临时文件
